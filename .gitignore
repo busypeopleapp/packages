@@ -1,0 +1,8 @@
+/cli/
+/packages/
+/site/
+/releases.txt
+
+# GPG keys: never commit one
+*.asc
+*.gpg

@@ -1,0 +1,134 @@
+# Publishes the apt and rpm repositories on GitHub Pages, when a release is
+# not served yet: it looks every hour, so that the repositories of the apps
+# need no access to this one. Run by hand, it always publishes.
+#
+# The site is built again from the releases each time: nothing of the
+# previous one is kept.
+#
+# The `release` environment, which takes the main branch only, has the
+# secrets GPG_SIGNING_KEY and GPG_PASSPHRASE: the signing subkey of the apps'
+# rpm packages, the same as theirs.
+name: Publish
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  # Separated by spaces. Each needs packages signed with the same key, and
+  # build attestations from its publish.yml.
+  REPOSITORIES: busypeopleapp/cli
+  # Releases kept, for each repository. A site holds 1 GB at most.
+  KEEP: 10
+
+jobs:
+  releases:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write # to keep the schedule on
+      contents: read
+      pages: read
+    outputs:
+      publish: ${{ steps.compare.outputs.publish }}
+      url: ${{ steps.compare.outputs.url }}
+      cli: ${{ steps.compare.outputs.cli }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # GitHub turns off the schedules of a repository without any activity
+      # for 60 days: turning it on again starts the count over.
+      - name: Keep the schedule on
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --silent --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/enable"
+      - name: Compare the releases with those served
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url)
+          url=${url%/}
+          case "$url" in
+            https://*) ;;
+            *) echo "$url is not in HTTPS: enforce it in the Pages settings"; exit 1 ;;
+          esac
+          scripts/releases.sh > releases.txt
+          cat releases.txt
+          publish=true
+          if [ ! -s releases.txt ]; then
+            echo "No release yet"
+            publish=false
+          elif [ "$GITHUB_EVENT_NAME" = schedule ] && curl -fsSL "$url/releases.txt" | cmp -s - releases.txt; then
+            echo "Every release is served already"
+            publish=false
+          fi
+          {
+            echo "publish=$publish"
+            echo "url=$url"
+            echo "cli=$(awk '$1 == "busypeopleapp/cli" { print $2; exit }' releases.txt)"
+          } >> "$GITHUB_OUTPUT"
+      - if: steps.compare.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: releases
+          path: releases.txt
+          retention-days: 7
+
+  build:
+    needs: releases
+    if: needs.releases.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The scripts that sign and build the repositories, as last released.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: busypeopleapp/cli
+          ref: ${{ needs.releases.outputs.cli }}
+          path: cli
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils createrepo-c gpg gpg-agent rpm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: releases
+      - name: Download the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/download.sh releases.txt packages
+      - name: Build the site
+        env:
+          GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          URL: ${{ needs.releases.outputs.url }}
+        run: |
+          export GPG_KEY_FILE="$RUNNER_TEMP/signing.asc"
+          trap 'rm -f "$GPG_KEY_FILE"' EXIT
+          cli/packaging/signing-key.sh "$GPG_KEY_FILE"
+          unset GPG_SIGNING_KEY GPG_PASSPHRASE
+          scripts/site.sh cli releases.txt packages site "$URL"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
