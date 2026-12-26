@@ -18,6 +18,8 @@ while read -r repository tag; do
 	for file in "$dir"/*; do
 		gh attestation verify "$file" --repo "$repository" --source-ref "refs/tags/$tag" \
 			--signer-workflow "$repository/.github/workflows/publish.yml" < /dev/null
-		mv "$file" "$packages/"
+		# apt's index takes a deb only when its name ends in _<architecture>.deb.
+		name=$(basename "$file" | sed -E 's/-(amd64|arm64)\.deb$/_\1.deb/')
+		mv "$file" "$packages/$name"
 	done
 done < "$releases"
