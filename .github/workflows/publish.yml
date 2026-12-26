@@ -23,11 +23,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Separated by spaces. Each needs packages signed with the same key, and
-  # build attestations from its publish.yml.
-  REPOSITORIES: busypeopleapp/cli
-  # Releases kept, for each repository. A site holds 1 GB at most.
-  KEEP: 10
+  # <repository>:<releases kept>, separated by spaces. Each needs packages
+  # signed with the same key, and build attestations from its publish.yml. A
+  # site holds 1 GB at most.
+  REPOSITORIES: busypeopleapp/cli:5 busypeopleapp/desktop:2
 
 jobs:
   releases:
